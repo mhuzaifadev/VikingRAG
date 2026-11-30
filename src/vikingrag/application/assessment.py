@@ -74,25 +74,44 @@ def deterministic_aspects_from_query(query: str) -> tuple[QueryAspect, ...]:
     return tuple(aspects)
 
 
+def _allow_scripted_assessor(settings: Any) -> bool:
+    retrieval = getattr(settings, "retrieval", settings)
+    return bool(getattr(retrieval, "allow_scripted_assessor", False))
+
+
+def _require_scripted_allowed(settings: Any) -> None:
+    from vikingrag.domain.errors import NotImplementedCapabilityError
+
+    if not _allow_scripted_assessor(settings):
+        raise NotImplementedCapabilityError("evidence_assessor")
+
+
 def build_assessor_from_settings(
     settings: Any,
     llm: LLMProvider | None,
 ) -> EvidenceAssessor:
-    """Shared factory for API + AnswerGenerator (scripted / empty / LLM)."""
+    """Shared factory for API + AnswerGenerator (scripted / empty / LLM).
+
+    Scripted/fake assessors (including no-LLM and FakeLLM fallbacks) require
+    ``retrieval.allow_scripted_assessor=True``; otherwise raise
+    ``NotImplementedCapabilityError`` so E+ cannot under-escalate by default.
+    """
+    from vikingrag.domain.errors import NotImplementedCapabilityError
     from vikingrag.providers.llm.fake import FakeLLMProvider
 
     mode = str(getattr(settings.retrieval, "assessor_provider", "scripted")).lower().strip()
     if mode in {"empty", "none"}:
         return EmptyBundleAssessor()
     if mode in {"scripted", "fake", "test"}:
+        _require_scripted_allowed(settings)
         return ScriptedEvidenceAssessor()
     if mode in {"unimplemented", ""}:
-        from vikingrag.domain.errors import NotImplementedCapabilityError
-
         raise NotImplementedCapabilityError("evidence_assessor")
     if llm is None:
+        _require_scripted_allowed(settings)
         return ScriptedEvidenceAssessor(model="scripted-no-llm")
     if isinstance(llm, FakeLLMProvider):
+        _require_scripted_allowed(settings)
         return ScriptedEvidenceAssessor(model="scripted-from-fake-llm")
     return LLMEvidenceAssessor(
         llm,

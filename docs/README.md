@@ -7,8 +7,10 @@
 | [PAPER_PARITY.md](PAPER_PARITY.md) | Paper § / Alg → code → test → status |
 | [EVALUATION.md](EVALUATION.md) | Adapters, offline smoke, unmeasured experiments |
 | [OPERATIONS.md](OPERATIONS.md) | Install, deploy, auth, backup |
+| [API.md](API.md) | Shipped HTTP + SDK surface |
 | [CHANGELOG.md](../CHANGELOG.md) | Release history |
-| [RELEASE_0.5.2.md](RELEASE_0.5.2.md) | v0.5.2 release gate report |
+| [RELEASE_0.6.0.md](RELEASE_0.6.0.md) | v0.6.0 release gate report |
+| [RELEASE_0.5.2.md](RELEASE_0.5.2.md) | v0.5.2 release gate report (historical) |
 | [RELEASE_0.5.1.md](RELEASE_0.5.1.md) | v0.5.1 release gate report (historical) |
 | [RELEASE_0.5.0.md](RELEASE_0.5.0.md) | v0.5.0 release gate report (historical) |
 | [ADR/](ADR/) | Architecture decision records |
@@ -20,7 +22,7 @@ Contributor invariants: [`AGENTS.md`](../AGENTS.md). Internal planning/compariso
 
 ## Current release
 
-**`0.5.2`** — independent Postgres/pgvector VikingRAG with controllable learning, transactional experience retirement on document replace/delete (CI-verified), SDK lifecycle (`ingest` / `index` / `ask` / `explain`), and honest eval exports. PyPI package: [`vikingrag`](https://pypi.org/project/vikingrag/).
+**`0.6.0`** — production SDK hardening: public exports, document/snapshot lifecycle APIs, SSE answer streams, cooperative cancel, Redis rate limits, and required production auth — on the 0.5.x algorithm line. PyPI package: [`vikingrag`](https://pypi.org/project/vikingrag/).
 
 ```bash
 pip install -U vikingrag

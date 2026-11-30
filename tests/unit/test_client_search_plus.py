@@ -62,7 +62,7 @@ def test_require_search_plus_on_client() -> None:
         embedding=MagicMock(),
         llm=MagicMock(),
         object_store=MagicMock(),
-        search=MagicMock(),
+        search_service=MagicMock(),
         list_service=MagicMock(),
         grep_service=MagicMock(),
         read_service=MagicMock(),
@@ -98,7 +98,7 @@ async def test_aclose_idempotent() -> None:
         embedding=_Emb(),  # type: ignore[arg-type]
         llm=None,
         object_store=_Store(),
-        search=MagicMock(),
+        search_service=MagicMock(),
         list_service=MagicMock(),
         grep_service=MagicMock(),
         read_service=MagicMock(),

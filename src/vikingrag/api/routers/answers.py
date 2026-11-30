@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
 from importlib import import_module
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import StreamingResponse
 
 from vikingrag.api.auth import AuthContext, require_auth
+from vikingrag.api.disconnect import watch_disconnect
 from vikingrag.api.schemas.answers import (
     AnswerRequestBody,
     AnswerResponseBody,
     QueryRequestBody,
 )
 from vikingrag.application.answer.generate import AnswerGenerator
+from vikingrag.application.answer.stream import format_sse_bytes
 from vikingrag.application.grep_primitive import GrepService
 from vikingrag.application.list_primitive import ListService
 from vikingrag.application.read_primitive import ReadService
@@ -120,25 +126,83 @@ async def create_answer(
     body: AnswerRequestBody,
     auth: Annotated[AuthContext, Depends(require_auth)],
 ) -> AnswerResponseBody:
-    result = await _answer_generator(request).generate(
-        _to_domain(body),
-        permitted_document_ids=auth.permitted_document_ids,
-    )
-    return AnswerResponseBody.from_domain(result)
+    cancel = asyncio.Event()
+    watcher = asyncio.create_task(watch_disconnect(request, cancel))
+    try:
+        result = await _answer_generator(request).generate(
+            _to_domain(body),
+            permitted_document_ids=auth.permitted_document_ids,
+            cancel_event=cancel,
+        )
+        return AnswerResponseBody.from_domain(result)
+    finally:
+        cancel.set()
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
 
 
-@router.post("/query", response_model=AnswerResponseBody)
+@router.post(
+    "/answers/stream",
+    response_class=StreamingResponse,
+    summary="SSE progress stream for an answer",
+)
+async def create_answer_stream(
+    request: Request,
+    body: AnswerRequestBody,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+) -> StreamingResponse:
+    cancel = asyncio.Event()
+    domain = _to_domain(body)
+    generator = _answer_generator(request)
+
+    async def event_bytes() -> AsyncIterator[bytes]:
+        watcher = asyncio.create_task(watch_disconnect(request, cancel))
+        try:
+            async for event in generator.generate_stream(
+                domain,
+                permitted_document_ids=auth.permitted_document_ids,
+                cancel_event=cancel,
+            ):
+                yield format_sse_bytes(event)
+        finally:
+            cancel.set()
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+
+    return StreamingResponse(event_bytes(), media_type="text/event-stream")
+
+
+@router.post(
+    "/query",
+    response_model=AnswerResponseBody,
+    deprecated=True,
+    summary="Deprecated alias of POST /v1/answers",
+)
 async def query(
     request: Request,
     body: QueryRequestBody,
     auth: Annotated[AuthContext, Depends(require_auth)],
+    response: Response,
 ) -> AnswerResponseBody:
-    """Execute vikingrag | vikingrag_e | vikingrag_e_plus."""
-    result = await _answer_generator(request).generate(
-        _to_domain(body),
-        permitted_document_ids=auth.permitted_document_ids,
-    )
-    return AnswerResponseBody.from_domain(result)
+    """Deprecated — use POST /v1/answers."""
+    response.headers["Deprecation"] = "true"
+    response.headers["Link"] = '</v1/answers>; rel="successor-version"'
+    cancel = asyncio.Event()
+    watcher = asyncio.create_task(watch_disconnect(request, cancel))
+    try:
+        result = await _answer_generator(request).generate(
+            _to_domain(body),
+            permitted_document_ids=auth.permitted_document_ids,
+            cancel_event=cancel,
+        )
+        return AnswerResponseBody.from_domain(result)
+    finally:
+        cancel.set()
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
 
 
 @router.get("/answers/{query_run_id}/explain")
@@ -150,8 +214,9 @@ async def explain_answer(
     """Offline replay of a persisted query run (no new LLM calls)."""
     from vikingrag.application.experience.explain import explain_query_run
 
-    return await explain_query_run(
+    result = await explain_query_run(
         request.app.state.database,
         query_id=query_run_id,
         permitted_document_ids=auth.permitted_document_ids,
     )
+    return result.to_dict()

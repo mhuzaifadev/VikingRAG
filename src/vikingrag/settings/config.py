@@ -139,6 +139,15 @@ class AuthSettings(BaseSettings):
     # Comma-separated UUIDs; unset = unrestricted when auth enabled;
     # empty string = allow-nothing
     allowed_document_ids: str | None = None
+    rate_limit_enabled: bool = True
+    rate_limit_per_minute: int = 60
+
+    @field_validator("rate_limit_per_minute")
+    @classmethod
+    def _rate_limit_positive(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("rate_limit_per_minute must be >= 1")
+        return value
 
     def permitted_document_ids(self) -> frozenset[DocumentId] | None:
         """None unrestricted; empty frozenset deny-all; else allowlist.
@@ -230,6 +239,8 @@ class RetrievalSettings(BaseSettings):
     max_bundle_tokens: int = 8_000
     min_assessment_coverage: float = 1.0
     assessor_provider: str = "scripted"
+    # When false, scripted/fake assessors raise (E+ must not under-escalate by default).
+    allow_scripted_assessor: bool = False
     support_selector: Literal["llm", "deterministic"] = "deterministic"
     experience_gamma: float = 0.8
     experience_max_hops: int = 2
@@ -384,8 +395,11 @@ class Settings(BaseSettings):
             self.retrieval.max_wall_time_ms = max(self.retrieval.max_wall_time_ms, 300_000)
         if self.app.env == "production":
             _reject_fake_providers_for_role(self)
-            if self.app.process_role == "api" and self.auth.enabled and not self.auth.api_key:
-                raise ValueError("production auth requires VIKINGRAG_AUTH_API_KEY")
+            if self.app.process_role == "api":
+                if not self.auth.enabled:
+                    raise ValueError("production api requires VIKINGRAG_AUTH_ENABLED=true")
+                if not self.auth.api_key:
+                    raise ValueError("production auth requires VIKINGRAG_AUTH_API_KEY")
         return self
 
 

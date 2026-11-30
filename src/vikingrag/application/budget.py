@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
@@ -122,6 +123,7 @@ class RetrievalContext:
     usage: UsageLedger = field(default_factory=UsageLedger)
     deadline_monotonic: float = field(default_factory=lambda: time.monotonic() + 12.0)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    event_sink: asyncio.Queue[dict[str, Any]] | None = None
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _query_embedding_cache: dict[tuple[str, str], list[float]] = field(default_factory=dict)
 
@@ -134,6 +136,8 @@ class RetrievalContext:
         query_id: UUID | None = None,
         trace_id: str | None = None,
         budget: RetrievalBudget | None = None,
+        cancel_event: asyncio.Event | None = None,
+        event_sink: asyncio.Queue[dict[str, Any]] | None = None,
     ) -> RetrievalContext:
         resolved = limits
         if resolved is None and budget is not None:
@@ -146,7 +150,16 @@ class RetrievalContext:
             permitted_document_ids=permitted_document_ids,
             limits=resolved,
             deadline_monotonic=time.monotonic() + (resolved.max_wall_time_ms / 1000.0),
+            cancel_event=cancel_event or asyncio.Event(),
+            event_sink=event_sink,
         )
+
+    def emit_trace_event(self, event: dict[str, Any]) -> None:
+        """Push a coarse progress event to an optional SSE/stream sink."""
+        if self.event_sink is None:
+            return
+        with contextlib.suppress(asyncio.QueueFull):
+            self.event_sink.put_nowait(dict(event))
 
     @property
     def is_unrestricted(self) -> bool:

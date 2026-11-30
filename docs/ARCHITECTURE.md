@@ -1053,13 +1053,19 @@ POST   /v1/documents/{document_id}/reindex
 GET /v1/jobs/{job_id}
 ```
 
-## Query
+## Answers / Query
 
 ```text
-POST /v1/query
-POST /v1/query/stream
+POST /v1/answers
+POST /v1/answers/stream   # SSE: trace / evidence / answer / error / done (v0.6)
+GET  /v1/answers/{query_run_id}/explain
+POST /v1/query            # deprecated alias of /v1/answers
 GET  /v1/query-runs/{run_id}
 ```
+
+Cooperative cancel: client disconnect (HTTP) or `cancel_event` (SDK) sets
+`RetrievalContext.cancel_event`. Redis fixed-window rate limits apply to `/v1/*`
+(health/docs excluded); production API requires auth (ADR 0007).
 
 Request:
 
@@ -1666,18 +1672,19 @@ Build:
 
 ## Phase 6 - hardening
 
-Build:
+Shipped in **v0.6.0** (single-tenant):
 
-- auth + tenants
-- rate limits
-- retries
-- timeouts
-- idempotency
-- tracing
-- metrics
-- security tests
-- eval harness
-- load tests
+- API-key auth (required when `APP_ENV=production` + `process_role=api`)
+- Redis fixed-window rate limits on `/v1/*`
+- SSE answer progress stream + cooperative cancel
+- retries / timeouts / idempotency / tracing / metrics (baseline)
+- eval harness (offline smoke)
+
+Still **0.7+** / unshipped:
+
+- multi-tenant / OIDC
+- job polling API polish
+- load tests at paper scale
 
 **Exit criterion:** service survives realistic concurrent traffic and you can quantify cost/accuracy/latency.
 

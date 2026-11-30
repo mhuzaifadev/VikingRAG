@@ -152,7 +152,7 @@ def _cmd_explain(args: argparse.Namespace) -> int:
 
     async def _run() -> dict[str, object]:
         async with VikingRAGClient.from_settings() as client:
-            return await client.explain(args.query_id)
+            return (await client.explain(args.query_id)).to_dict()
 
     try:
         payload = asyncio.run(_run())

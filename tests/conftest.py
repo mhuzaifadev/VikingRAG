@@ -9,11 +9,15 @@ import pytest
 
 from vikingrag.settings.config import Settings, clear_settings_cache
 
+# Unit/integration suites rely on scripted assessors unless a test opts out.
+os.environ.setdefault("VIKINGRAG_RETRIEVAL_ALLOW_SCRIPTED_ASSESSOR", "true")
+
 
 @pytest.fixture
 def settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]:
     monkeypatch.setenv("VIKINGRAG_APP_ENV", "test")
     monkeypatch.setenv("VIKINGRAG_APP_NAME", "vikingrag-test")
+    monkeypatch.setenv("VIKINGRAG_RETRIEVAL_ALLOW_SCRIPTED_ASSESSOR", "true")
     monkeypatch.setenv(
         "VIKINGRAG_DATABASE_URL",
         os.environ.get(

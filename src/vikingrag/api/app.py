@@ -12,9 +12,11 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 
 from vikingrag import __version__
 from vikingrag.api.errors import register_exception_handlers
+from vikingrag.api.middleware.rate_limit import RateLimitMiddleware
 from vikingrag.api.routers import (
     answers_router,
     documents_router,
+    experience_router,
     health_router,
     retrieval_router,
     search_router,
@@ -154,12 +156,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = cfg
     app.add_middleware(CorrelationMiddleware)
+    app.add_middleware(
+        RateLimitMiddleware,
+        settings_getter=lambda request: request.app.state.settings,
+        redis_getter=lambda request: getattr(request.app.state, "redis", None),
+    )
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(documents_router)
     app.include_router(search_router)
     app.include_router(retrieval_router)
     app.include_router(answers_router)
+    app.include_router(experience_router)
     return app
 
 

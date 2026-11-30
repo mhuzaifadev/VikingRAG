@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 
 from vikingrag.application.agent.loop import AgenticRetrievalExecutor, AgentRunResult
 from vikingrag.application.agent.tool_executor import RetrievalToolExecutor
+from vikingrag.application.answer.stream import StreamEvent, StreamEventType
 from vikingrag.application.assessment import EvidenceAssessor, build_assessor_from_settings
-from vikingrag.application.budget import BudgetLimits, RetrievalContext
+from vikingrag.application.budget import BudgetLimits, CancellationError, RetrievalContext
 from vikingrag.application.grep_primitive import GrepService
 from vikingrag.application.list_primitive import ListService
 from vikingrag.application.read_primitive import ReadService
@@ -126,6 +129,8 @@ class AnswerGenerator:
         *,
         permitted_document_ids: frozenset[DocumentId] | None = None,
         ctx: RetrievalContext | None = None,
+        cancel_event: asyncio.Event | None = None,
+        event_sink: asyncio.Queue[dict[str, Any]] | None = None,
     ) -> AnswerResponse:
         mode = request.execution_mode
         use_plus = mode in {ExecutionMode.VIKINGRAG_E, ExecutionMode.VIKINGRAG_E_PLUS}
@@ -143,13 +148,21 @@ class AnswerGenerator:
             limits=self._budget_limits(),
             permitted_document_ids=scoped,
             query_id=request.query_id,
+            cancel_event=cancel_event,
+            event_sink=event_sink,
         )
-        if ctx is not None and request.document_ids:
-            # Narrow an injected context the same way.
-            context.permitted_document_ids = intersect_document_scope(
-                context.permitted_document_ids, request.document_ids
-            )
+        if ctx is not None:
+            if cancel_event is not None:
+                context.cancel_event = cancel_event
+            if event_sink is not None:
+                context.event_sink = event_sink
+            if request.document_ids:
+                # Narrow an injected context the same way.
+                context.permitted_document_ids = intersect_document_scope(
+                    context.permitted_document_ids, request.document_ids
+                )
         context.require_scope_not_empty()
+        context.check_cancelled()
 
         # E+: one-round Search+ → strict sufficiency → single Alg1 fallback
         if mode is ExecutionMode.VIKINGRAG_E_PLUS and self._search_plus is not None:
@@ -259,6 +272,92 @@ class AnswerGenerator:
             if "agentic" in route or "escalated" in route
             else QueryRunRoute.ONE_ROUND,
         )
+
+    async def generate_stream(
+        self,
+        request: AnswerRequest,
+        *,
+        permitted_document_ids: frozenset[DocumentId] | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """Yield coarse progress events, then final answer/error/done."""
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        cancel = cancel_event or asyncio.Event()
+
+        async def _run() -> AnswerResponse:
+            try:
+                return await self.generate(
+                    request,
+                    permitted_document_ids=permitted_document_ids,
+                    cancel_event=cancel,
+                    event_sink=queue,  # type: ignore[arg-type]
+                )
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(_run())
+        live_traces = 0
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield StreamEvent(type=StreamEventType.TRACE, data=item)
+                live_traces += 1
+            response = await task
+        except CancellationError as exc:
+            yield StreamEvent(
+                type=StreamEventType.ERROR,
+                data={"code": "cancelled", "message": exc.message},
+            )
+            yield StreamEvent(type=StreamEventType.DONE, data={"ok": False})
+            return
+        except Exception as exc:
+            if not task.done():
+                task.cancel()
+            yield StreamEvent(
+                type=StreamEventType.ERROR,
+                data={"code": type(exc).__name__, "message": str(exc)},
+            )
+            yield StreamEvent(type=StreamEventType.DONE, data={"ok": False})
+            return
+
+        # Post-hoc fallback when no live sink events were observed (e.g. E+ one-round).
+        if live_traces == 0:
+            for ev in response.trace_events:
+                if isinstance(ev, dict):
+                    yield StreamEvent(type=StreamEventType.TRACE, data=dict(ev))
+                    live_traces += 1
+        if response.evidence:
+            yield StreamEvent(
+                type=StreamEventType.EVIDENCE,
+                data={
+                    "uris": [e.uri for e in response.evidence],
+                    "count": len(response.evidence),
+                },
+            )
+        yield StreamEvent(
+            type=StreamEventType.ANSWER,
+            data={
+                "query_id": str(response.query_id),
+                "status": response.status.value,
+                "answer": response.answer,
+                "citations": [
+                    {
+                        "evidence_id": c.evidence_id,
+                        "uri": c.uri,
+                        "quote": c.quote,
+                    }
+                    for c in response.citations
+                ],
+                "route": response.route,
+                "rounds_used": response.rounds_used,
+                "execution_mode": response.execution_mode.value,
+                "metadata": dict(response.metadata),
+                "live_traces": live_traces,
+            },
+        )
+        yield StreamEvent(type=StreamEventType.DONE, data={"ok": True})
 
     async def _finalize_from_agent(
         self,

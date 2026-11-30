@@ -103,6 +103,7 @@ class AgenticRetrievalExecutor:
 
         try:
             while rounds < self._max_rounds:
+                context.check_cancelled()
                 context.check_deadline()
                 if self._tools.no_progress():
                     meta["stop_reason"] = "no_progress"

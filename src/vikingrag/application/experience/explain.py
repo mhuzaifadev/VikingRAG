@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -15,12 +16,45 @@ from vikingrag.infrastructure.database.repositories.experience import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class ExplainResult:
+    """Typed offline explanation of a persisted query run."""
+
+    query_run_id: str
+    answer_query_id: Any = None
+    query_text: str = ""
+    status: str = ""
+    route: str | None = None
+    answer: str | None = None
+    learning_policy: str = ""
+    snapshot_id: str | None = None
+    edge_build_status: str = ""
+    document_ids: tuple[str, ...] = ()
+    escalation_reason: Any = None
+    sufficiency: Any = None
+    execution_mode: Any = None
+    usage: dict[str, Any] = field(default_factory=dict)
+    citation_uris: tuple[str, ...] = ()
+    contributing_edges: tuple[dict[str, Any], ...] = ()
+    trace_events: tuple[dict[str, Any], ...] = ()
+    replay: str = "recorded"
+    notes: str = "Offline replay of persisted events; not a live LLM rerun."
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["document_ids"] = list(self.document_ids)
+        data["citation_uris"] = list(self.citation_uris)
+        data["contributing_edges"] = list(self.contributing_edges)
+        data["trace_events"] = list(self.trace_events)
+        return data
+
+
 async def explain_query_run(
     database: Database,
     *,
     query_id: UUID,
     permitted_document_ids: frozenset[DocumentId] | None = None,
-) -> dict[str, Any]:
+) -> ExplainResult:
     """Return a structured explanation for a persisted query run / answer.
 
     Looks up by query_run primary key first, then by ``metadata.query_id``.
@@ -86,21 +120,21 @@ async def explain_query_run(
                 contributing_edges.append(edge_meta)
 
         citation_uris = list(run.metadata.get("citation_uris") or [])
-        return {
-            "query_run_id": str(run.id),
-            "answer_query_id": run.metadata.get("query_id"),
-            "query_text": run.query_text,
-            "status": run.status.value,
-            "route": run.route.value if run.route else None,
-            "answer": run.answer if include_evidence else None,
-            "learning_policy": run.learning_policy.value,
-            "snapshot_id": str(run.snapshot_id) if run.snapshot_id else None,
-            "edge_build_status": run.edge_build_status.value,
-            "document_ids": [str(d) for d in run.document_ids],
-            "escalation_reason": run.metadata.get("escalation_reason"),
-            "sufficiency": run.metadata.get("sufficiency") or run.metadata.get("assessment"),
-            "execution_mode": run.metadata.get("execution_mode"),
-            "usage": {
+        return ExplainResult(
+            query_run_id=str(run.id),
+            answer_query_id=run.metadata.get("query_id"),
+            query_text=run.query_text,
+            status=run.status.value,
+            route=run.route.value if run.route else None,
+            answer=run.answer if include_evidence else None,
+            learning_policy=run.learning_policy.value,
+            snapshot_id=str(run.snapshot_id) if run.snapshot_id else None,
+            edge_build_status=run.edge_build_status.value,
+            document_ids=tuple(str(d) for d in run.document_ids),
+            escalation_reason=run.metadata.get("escalation_reason"),
+            sufficiency=run.metadata.get("sufficiency") or run.metadata.get("assessment"),
+            execution_mode=run.metadata.get("execution_mode"),
+            usage={
                 "input_tokens": run.total_input_tokens,
                 "output_tokens": run.total_output_tokens,
                 "retrieval_tokens": run.retrieval_tokens,
@@ -108,9 +142,7 @@ async def explain_query_run(
                 "retrieval_rounds": run.retrieval_rounds,
                 "latency_ms": run.latency_ms,
             },
-            "citation_uris": citation_uris if include_evidence else [],
-            "contributing_edges": contributing_edges,
-            "trace_events": trace,
-            "replay": "recorded",
-            "notes": "Offline replay of persisted events; not a live LLM rerun.",
-        }
+            citation_uris=tuple(citation_uris) if include_evidence else (),
+            contributing_edges=tuple(contributing_edges),
+            trace_events=tuple(trace),
+        )

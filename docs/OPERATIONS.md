@@ -69,6 +69,21 @@ vikingrag-eval explain --query-id <experience_query_run_id>
 # or GET /v1/answers/{query_run_id}/explain
 ```
 
+## Auth and rate limits (v0.6.0)
+
+| Env | Meaning |
+|---|---|
+| `VIKINGRAG_AUTH_ENABLED` | Require API key on `/v1/*` (except health) |
+| `VIKINGRAG_AUTH_API_KEY` | Shared secret |
+| `VIKINGRAG_AUTH_ALLOWED_DOCUMENT_IDS` | Allowlist (`*` unrestricted; empty deny-all) |
+| `VIKINGRAG_AUTH_RATE_LIMIT_ENABLED` | Redis fixed-window limiter (default on) |
+| `VIKINGRAG_AUTH_RATE_LIMIT_PER_MINUTE` | Default `60` |
+| `VIKINGRAG_RETRIEVAL_ALLOW_SCRIPTED_ASSESSOR` | Required for scripted/fake assessors |
+
+When `VIKINGRAG_APP_ENV=production` and `VIKINGRAG_APP_PROCESS_ROLE=api`, auth **must** be enabled with a non-empty API key. Redis limiter failures return **503** in production (fail-open in development/test).
+
+SSE progress: `POST /v1/answers/stream` (events `trace` / `evidence` / `answer` / `error` / `done`). Client disconnect cancels in-flight retrieval.
+
 ## Deploy checklist
 
 ### 1. Offline quality (no paid APIs)

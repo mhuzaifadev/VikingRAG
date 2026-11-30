@@ -35,9 +35,9 @@ async def main() -> None:
         run_id = answer.metadata.get("experience_query_run_id") or str(answer.query_id)
         explanation = await rag.explain(run_id)
         print(
-            f"explain learning_policy={explanation.get('learning_policy')} "
-            f"edges={len(explanation.get('contributing_edges') or [])} "
-            f"replay={explanation.get('replay')}"
+            f"explain learning_policy={explanation.learning_policy} "
+            f"edges={len(explanation.contributing_edges)} "
+            f"replay={explanation.replay}"
         )
 
 

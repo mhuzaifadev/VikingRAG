@@ -37,10 +37,12 @@ Faithful algorithm behavior is separated from production extensions. Deviations 
 - API-key auth + server document allowlist (single-tenant)
 - Durable Postgres learning jobs (`workers/edge_builder.py`); in-process lifespan or Compose sidecar
 - Multi-provider LLM presets: `openai`, `deepseek`, `gemini`, `anthropic`, `vllm`
-- Library facade: `VikingRAGClient` ingest/index/ask/explain + async context manager
+- Library facade: `VikingRAGClient` ingest/index/ask/`ask_stream`/explain + retrieval primitives + delete/snapshots
 - `LearningPolicy` + experience snapshots; scoped edge expansion
 - Offline explain API/CLI (`GET /v1/answers/{id}/explain`, `vikingrag-eval explain`)
-- Rate/upload limits, redacted logs, production Compose
+- SSE answer progress stream; cooperative cancel on disconnect
+- Redis `/v1` rate limits; production API requires auth
+- Upload limits, redacted logs, production Compose
 - Fixed vector dimension 1536 with startup validation
 
 ## Deliberate deviations

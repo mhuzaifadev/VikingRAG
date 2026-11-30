@@ -17,11 +17,7 @@ from vikingrag.api.schemas.retrieval import (
     ReadRequestBody,
     ReadResponseBody,
 )
-from vikingrag.application.assessment import (
-    EmptyBundleAssessor,
-    LLMEvidenceAssessor,
-    ScriptedEvidenceAssessor,
-)
+from vikingrag.application.assessment import build_assessor_from_settings
 from vikingrag.application.budget import RetrievalContext
 from vikingrag.application.evidence import EvidenceRetrievalService
 from vikingrag.application.evidence_collector import EvidenceCollectionSettings, EvidenceCollector
@@ -29,7 +25,6 @@ from vikingrag.application.grep_primitive import GrepService
 from vikingrag.application.list_primitive import ListService
 from vikingrag.application.read_primitive import ReadService
 from vikingrag.application.search import SemanticSearchService
-from vikingrag.domain.errors import NotImplementedCapabilityError
 from vikingrag.domain.models.document import DocumentId
 from vikingrag.domain.models.primitives import GrepRequest, ListRequest, ReadRequest
 from vikingrag.providers.factory import (
@@ -37,7 +32,6 @@ from vikingrag.providers.factory import (
     build_llm_provider,
     build_reranker,
 )
-from vikingrag.providers.llm.fake import FakeLLMProvider
 
 router = APIRouter(
     prefix="/v1/retrieval",
@@ -86,23 +80,11 @@ def _search_service(request: Request) -> SemanticSearchService:
 
 def _assessor(request: Request):  # type: ignore[no-untyped-def]
     settings = request.app.state.settings
-    mode = settings.retrieval.assessor_provider.lower().strip()
-    if mode in {"empty", "none"}:
-        return EmptyBundleAssessor()
-    if mode in {"scripted", "fake", "test"}:
-        return ScriptedEvidenceAssessor()
-    if mode in {"unimplemented", ""}:
-        raise NotImplementedCapabilityError("evidence_assessor")
-    llm = _llm_provider(request)
-    if isinstance(llm, FakeLLMProvider):
-        # Fake LLM is not a semantic assessor - use scripted for explicit offline mode
-        return ScriptedEvidenceAssessor(model="scripted-from-fake-llm")
-    return LLMEvidenceAssessor(
-        llm,
-        model=settings.llm.model,
-        temperature=0.0,
-        min_coverage=settings.retrieval.min_assessment_coverage,
-    )
+    try:
+        llm = _llm_provider(request)
+    except Exception:
+        llm = None
+    return build_assessor_from_settings(settings, llm)
 
 
 def _evidence_service(request: Request) -> EvidenceRetrievalService:

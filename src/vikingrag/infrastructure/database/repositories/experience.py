@@ -490,6 +490,29 @@ class SqlExperienceEdgeRepository:
         result = await self._session.execute(stmt)
         return int(getattr(result, "rowcount", 0) or 0)
 
+    async def list_active_edges(self) -> list[ExperienceEdge]:
+        stmt = select(ExperienceEdgeRow).where(
+            ExperienceEdgeRow.status == ExperienceEdgeStatus.ACTIVE.value
+        )
+        result = await self._session.execute(stmt)
+        return [_to_edge(row) for row in result.scalars().all()]
+
+    async def get_edge(self, edge_id: ExperienceEdgeId) -> ExperienceEdge | None:
+        stmt = select(ExperienceEdgeRow).where(ExperienceEdgeRow.id == edge_id)
+        result = await self._session.execute(stmt)
+        row = result.scalar_one_or_none()
+        return _to_edge(row) if row else None
+
+    async def set_edge_status(
+        self, edge_id: ExperienceEdgeId, status: ExperienceEdgeStatus
+    ) -> None:
+        stmt = (
+            update(ExperienceEdgeRow)
+            .where(ExperienceEdgeRow.id == edge_id)
+            .values(status=status.value)
+        )
+        await self._session.execute(stmt)
+
     async def count_active(self) -> int:
         from sqlalchemy import func
 

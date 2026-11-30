@@ -77,6 +77,7 @@ class RetrievalToolExecutor:
                 error="unknown_tool",
             )
             self.state.events.append(rec)
+            _emit_tool_event(ctx, rec)
             return rec
         if not call.arguments_valid:
             rec = ToolExecutionRecord(
@@ -88,6 +89,7 @@ class RetrievalToolExecutor:
                 error="malformed_arguments",
             )
             self.state.events.append(rec)
+            _emit_tool_event(ctx, rec)
             return rec
 
         try:
@@ -133,6 +135,7 @@ class RetrievalToolExecutor:
                 error=type(exc).__name__,
             )
         self.state.events.append(rec)
+        _emit_tool_event(ctx, rec)
         # After Search, emit EDGE_EXPAND so Alg-2 partitions U_src vs U_edge.
         if rec.ok and rec.name == "Search":
             expansions = rec.result.get("expansions") or []
@@ -140,16 +143,16 @@ class RetrievalToolExecutor:
                 expand_uris = tuple(
                     str(e["uri"]) for e in expansions if isinstance(e, dict) and e.get("uri")
                 )
-                self.state.events.append(
-                    ToolExecutionRecord(
-                        tool_call_id=f"{rec.tool_call_id}:edge_expand",
-                        name="EDGE_EXPAND",
-                        arguments={"query": rec.arguments.get("query")},
-                        result={"expansions": expansions, "kind": "edge_expand"},
-                        result_uris=expand_uris,
-                        ok=True,
-                    )
+                expand_rec = ToolExecutionRecord(
+                    tool_call_id=f"{rec.tool_call_id}:edge_expand",
+                    name="EDGE_EXPAND",
+                    arguments={"query": rec.arguments.get("query")},
+                    result={"expansions": expansions, "kind": "edge_expand"},
+                    result_uris=expand_uris,
+                    ok=True,
                 )
+                self.state.events.append(expand_rec)
+                _emit_tool_event(ctx, expand_rec)
         return rec
 
     def no_progress(self, *, window: int = 4) -> bool:
@@ -294,3 +297,16 @@ class RetrievalToolExecutor:
             "has_direct_content": response.has_direct_content,
             "next_offset": response.next_offset,
         }, (response.uri,) if response.has_direct_content else ()
+
+
+def _emit_tool_event(ctx: RetrievalContext, rec: ToolExecutionRecord) -> None:
+    ctx.emit_trace_event(
+        {
+            "event_type": rec.name,
+            "tool_call_id": rec.tool_call_id,
+            "arguments": dict(rec.arguments),
+            "result_refs": list(rec.result_uris),
+            "ok": rec.ok,
+            "error": rec.error,
+        }
+    )

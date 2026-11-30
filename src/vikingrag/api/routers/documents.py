@@ -101,6 +101,21 @@ async def get_document(
     return DocumentResponse.from_record(record)
 
 
+@router.delete(
+    "/documents/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+)
+async def delete_document(
+    request: Request,
+    document_id: UUID,
+    auth: Annotated[AuthContext, Depends(require_auth)],
+) -> None:
+    auth.ensure_document_allowed(document_id)
+    service = _document_service(request)
+    await service.delete_document(DocumentId(document_id))
+
+
 @router.get("/documents/{document_id}/tree", response_model=TreeNodeResponse)
 async def get_document_tree(
     request: Request,

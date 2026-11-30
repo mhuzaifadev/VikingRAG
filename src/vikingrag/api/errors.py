@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from vikingrag.application.budget import CancellationError
 from vikingrag.domain.errors import (
     AuthenticationError,
     BudgetExhaustedError,
@@ -91,6 +92,10 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(BudgetExhaustedError)
     async def budget_exhausted(_request: Request, exc: BudgetExhaustedError) -> JSONResponse:
         return JSONResponse(status_code=429, content=_payload(exc))
+
+    @app.exception_handler(CancellationError)
+    async def cancelled(_request: Request, exc: CancellationError) -> JSONResponse:
+        return JSONResponse(status_code=409, content=_payload(exc))
 
     @app.exception_handler(DomainError)
     async def domain(_request: Request, exc: DomainError) -> JSONResponse:
