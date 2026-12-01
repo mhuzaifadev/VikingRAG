@@ -22,17 +22,30 @@ from vikingrag.application.read_primitive import ReadService
 from vikingrag.application.search import SemanticSearchService
 from vikingrag.client import VikingRAGClient
 from vikingrag.domain.models.answer import AnswerStatus, ExecutionMode
+from vikingrag.domain.models.representation import RepresentationType, SearchHit
 from vikingrag.infrastructure.cache.redis import RedisClient
 from vikingrag.infrastructure.database.engine import Database
 from vikingrag.infrastructure.object_store.local import LocalObjectStore
 from vikingrag.providers.embeddings.deterministic import DeterministicEmbeddingProvider
-from vikingrag.providers.llm.base import FinishReason, LLMResponse, TokenUsage
-from vikingrag.providers.llm.fake import FakeLLMProvider, scripted_tool_call
+from vikingrag.providers.llm.fake import (
+    FakeLLMProvider,
+    scripted_final_answer,
+    scripted_tool_call,
+)
 from vikingrag.settings.config import Settings, clear_settings_cache
 
 pytestmark = pytest.mark.integration
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "voca_faq" / "corpus"
+
+
+def _readable_hit(candidates: tuple[SearchHit, ...]) -> SearchHit:
+    """Prefer node_content hits so Read returns authoritative text."""
+    for hit in candidates:
+        if hit.representation_type is RepresentationType.NODE_CONTENT:
+            return hit
+    assert candidates, "expected searchable indexed candidates"
+    return candidates[0]
 
 
 def _client(
@@ -66,6 +79,8 @@ async def test_sdk_ingest_index_ask_explain_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("VIKINGRAG_APP_ENV", "test")
+    monkeypatch.setenv("VIKINGRAG_LLM_PROVIDER", "fake")
+    monkeypatch.setenv("VIKINGRAG_EMBEDDING_PROVIDER", "deterministic")
     monkeypatch.setenv("VIKINGRAG_RETRIEVAL_ALLOW_SCRIPTED_ASSESSOR", "true")
     clear_settings_cache()
     settings = Settings()
@@ -73,7 +88,28 @@ async def test_sdk_ingest_index_ask_explain_delete(
     doc_path = FIXTURES / "cancellation.md"
     assert doc_path.exists()
 
-    llm = FakeLLMProvider(
+    # Bootstrap client for ingest/index/search; ask uses a scripted LLM below.
+    client = _client(database, tmp_path, settings, FakeLLMProvider(script=[]))
+
+    ref = await client.ingest(doc_path)
+    assert ref.skipped is False
+    indexed = await client.index(ref.id)
+    assert indexed.document_id == ref.id
+
+    hits = await client.search(
+        "cancellation window",
+        document_ids=[ref.id],
+        top_k=8,
+    )
+    hit = _readable_hit(hits.candidates)
+    uri = hit.uri
+    read = await client.read(uri)
+    assert read.has_direct_content, f"expected direct content for {uri}"
+    body = (read.text or hit.preview or "").strip()
+    assert body, "expected readable content for citation quote"
+    quote = "14 days" if "14 days" in body else body.split()[0]
+
+    ask_llm = FakeLLMProvider(
         script=[
             scripted_tool_call(
                 call_id="1",
@@ -82,39 +118,36 @@ async def test_sdk_ingest_index_ask_explain_delete(
             ),
             scripted_tool_call(
                 call_id="2",
+                name="Read",
+                arguments={"uri": uri},
+            ),
+            scripted_tool_call(
+                call_id="3",
                 name="Stop",
                 arguments={"reason": "enough", "sufficient": True},
             ),
-            LLMResponse(
-                content="Cancellation is allowed within the published window.",
-                model="fake",
-                finish_reason=FinishReason.STOP,
-                usage=TokenUsage(input_tokens=1, output_tokens=8, total_tokens=9),
-                input_tokens=1,
-                output_tokens=8,
+            scripted_final_answer(
+                '{"status":"answered","answer":"Standard plan customers may cancel within 14 days.",'
+                f'"citations":[{{"evidence_id":"e1","quote":"{quote}"}}],"abstain_reason":null}}'
             ),
         ]
     )
-    client = _client(database, tmp_path, settings, llm)
+    ask_client = _client(database, tmp_path, settings, ask_llm)
 
-    ref = await client.ingest(doc_path)
-    assert ref.skipped is False
-    indexed = await client.index(ref.id)
-    assert indexed.document_id == ref.id
-
-    answer = await client.ask(
+    answer = await ask_client.ask(
         "What is the cancellation window?",
         document_ids=[ref.id],
         mode=ExecutionMode.VIKINGRAG,
         learning_policy="record_only",
     )
     assert answer.status is not AnswerStatus.PROVIDER_ERROR
+    assert answer.status is AnswerStatus.ANSWERED
 
     run_id = answer.metadata.get("experience_query_run_id") or str(answer.query_id)
-    explanation = await client.explain(run_id)
+    explanation = await ask_client.explain(run_id)
     assert explanation.query_run_id or explanation.answer_query_id
 
-    await client.delete(ref.id)
+    await ask_client.delete(ref.id)
 
 
 @pytest.mark.asyncio
@@ -124,9 +157,17 @@ async def test_ask_stream_yields_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("VIKINGRAG_APP_ENV", "test")
+    monkeypatch.setenv("VIKINGRAG_LLM_PROVIDER", "fake")
+    monkeypatch.setenv("VIKINGRAG_EMBEDDING_PROVIDER", "deterministic")
     monkeypatch.setenv("VIKINGRAG_RETRIEVAL_ALLOW_SCRIPTED_ASSESSOR", "true")
     clear_settings_cache()
     settings = Settings()
+    bootstrap = _client(database, tmp_path, settings, FakeLLMProvider(script=[]))
+    ref = await bootstrap.ingest(b"# Title\n\nHello world.\n", filename="hello.md")
+    await bootstrap.index(ref.id)
+    hits = await bootstrap.search("Hello", document_ids=[ref.id], top_k=8)
+    uri = _readable_hit(hits.candidates).uri
+
     llm = FakeLLMProvider(
         script=[
             scripted_tool_call(
@@ -136,22 +177,22 @@ async def test_ask_stream_yields_done(
             ),
             scripted_tool_call(
                 call_id="2",
+                name="Read",
+                arguments={"uri": uri},
+            ),
+            scripted_tool_call(
+                call_id="3",
                 name="Stop",
                 arguments={"reason": "done", "sufficient": True},
             ),
-            LLMResponse(
-                content="Hello there.",
-                model="fake",
-                finish_reason=FinishReason.STOP,
-                usage=TokenUsage(input_tokens=1, output_tokens=2, total_tokens=3),
-                input_tokens=1,
-                output_tokens=2,
+            scripted_final_answer(
+                '{"status":"answered","answer":"Hello there.",'
+                '"citations":[{"evidence_id":"e1","quote":"Hello world"}],'
+                '"abstain_reason":null}'
             ),
         ]
     )
     client = _client(database, tmp_path, settings, llm)
-    ref = await client.ingest(b"# Title\n\nHello world.\n", filename="hello.md")
-    await client.index(ref.id)
     events = [
         e
         async for e in client.ask_stream(
